@@ -1,5 +1,6 @@
 require("dotenv").config();
 
+const mongoose = require("mongoose");
 const app = require("./src/app");
 const connectDatabase = require("./src/config/db");
 const { validateEnvironment } = require("./src/config/env");
@@ -7,8 +8,10 @@ const User = require("./src/models/User");
 const MetaConfig = require("./src/models/MetaConfig");
 const Contact = require("./src/models/Contact");
 const Conversation = require("./src/models/Conversation");
+const Message = require("./src/models/Message");
 const { encrypt } = require("./src/utils/secrets");
 const { hashPassword } = require("./src/utils/password");
+const { closeCache, initializeCache } = require("./src/services/cache.service");
 
 async function initializeAdmin() {
   const email = process.env.ADMIN_EMAIL.trim().toLowerCase();
@@ -18,13 +21,25 @@ async function initializeAdmin() {
       name: process.env.ADMIN_NAME || "Administrator",
       email,
       passwordHash: await hashPassword(process.env.ADMIN_PASSWORD),
-      role: "admin"
+      role: "superadmin"
     });
-    console.log("Bootstrap admin account created");
-  } else if (admin.role !== "admin") {
-    throw new Error("ADMIN_EMAIL belongs to an account that is not an administrator");
+    console.log("Bootstrap superadmin account created");
+  } else if (admin.role === "admin") {
+    admin.role = "superadmin";
+    await admin.save();
+    console.log("Bootstrap administrator upgraded to superadmin");
+  } else if (admin.role !== "superadmin") {
+    throw new Error("ADMIN_EMAIL belongs to an account that is not a superadmin");
   }
 
+  await User.updateMany(
+    { role: "user" },
+    { $set: { role: "staff", adminId: admin._id, canViewCustomerPhone: false } }
+  );
+  await User.updateMany(
+    { role: "staff", adminId: null },
+    { $set: { adminId: admin._id, canViewCustomerPhone: false } }
+  );
   await migrateLegacyInbox(admin._id);
 
   const legacyCredentials = {
@@ -79,6 +94,13 @@ async function migrateLegacyInbox(adminId) {
     { $set: { ownerId: adminId } }
   );
   await Contact.collection.createIndex({ ownerId: 1, whatsappUserId: 1 }, { unique: true });
+  await Promise.all([
+    Contact.collection.createIndex({ ownerId: 1, updatedAt: -1, _id: -1 }),
+    Conversation.collection.createIndex({ ownerId: 1, updatedAt: -1, _id: -1 }),
+    Conversation.collection.createIndex({ ownerId: 1, status: 1, updatedAt: -1, _id: -1 }),
+    Message.collection.createIndex({ conversationId: 1, createdAt: -1, _id: -1 }),
+    User.collection.createIndex({ adminId: 1, role: 1, createdAt: -1 })
+  ]);
 }
 
 async function collectionExists(model) {
@@ -92,13 +114,22 @@ async function startServer() {
     validateEnvironment();
     await connectDatabase();
     await initializeAdmin();
+    await initializeCache();
 
     const PORT = process.env.PORT || 3000;
 
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
       console.log(`Health: http://localhost:${PORT}/health`);
     });
+    const shutdown = () => {
+      server.close(async () => {
+        await Promise.all([mongoose.disconnect(), closeCache()]);
+        process.exit(0);
+      });
+    };
+    process.once("SIGINT", shutdown);
+    process.once("SIGTERM", shutdown);
   } catch (error) {
     console.error("Failed to start server:", error);
     process.exit(1);

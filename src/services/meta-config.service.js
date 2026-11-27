@@ -1,8 +1,10 @@
 const MetaConfig = require("../models/MetaConfig");
 const { decrypt, encrypt, safeEqual } = require("../utils/secrets");
 const { verifyMetaSignature } = require("../utils/signature");
+const { deleteKeys, getOrLoad } = require("./cache.service");
 
 const secretFields = ["accessToken", "appSecret", "verifyToken"];
+const ACTIVE_CONFIGS_CACHE_KEY = "meta-config:active";
 const requiredFields = [
   "appId",
   "businessAccountId",
@@ -69,23 +71,30 @@ async function saveConfig(ownerId, input) {
     isActive: input.isActive === undefined ? true : Boolean(input.isActive)
   };
 
-  return MetaConfig.findOneAndUpdate(
+  const config = await MetaConfig.findOneAndUpdate(
     { ownerId },
     { $set: update },
     { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
   );
+  await invalidateConfigCache(ownerId, [existing?.phoneNumberId, config.phoneNumberId]);
+  return config;
+}
+
+async function findConfigByOwnerId(ownerId) {
+  return getOrLoad(`meta-config:owner:${ownerId}`, () =>
+    MetaConfig.findOne({ ownerId }).lean()
+  );
 }
 
 async function findActiveConfigByPhoneNumberId(phoneNumberId) {
-  const configs = await MetaConfig.find({ isActive: true, phoneNumberId });
-  for (const config of configs) {
-    return toCredentials(config);
-  }
-  return null;
+  const config = await getOrLoad(`meta-config:phone:${phoneNumberId}`, () =>
+    MetaConfig.findOne({ isActive: true, phoneNumberId }).lean()
+  );
+  return config ? toCredentials(config) : null;
 }
 
 async function findWebhookConfig(verifyToken) {
-  const configs = await MetaConfig.find({ isActive: true });
+  const configs = await getActiveConfigs();
   for (const config of configs) {
     const credentials = toCredentials(config);
     if (safeEqual(credentials.verifyToken, verifyToken)) {
@@ -100,7 +109,7 @@ async function verifyWebhookSignature(rawBody, signature) {
     return false;
   }
 
-  const configs = await MetaConfig.find({ isActive: true });
+  const configs = await getActiveConfigs();
   for (const config of configs) {
     const credentials = toCredentials(config);
     if (verifyMetaSignature(rawBody, signature, credentials.appSecret)) {
@@ -110,9 +119,26 @@ async function verifyWebhookSignature(rawBody, signature) {
   return false;
 }
 
+async function getActiveConfigs() {
+  return getOrLoad(ACTIVE_CONFIGS_CACHE_KEY, () =>
+    MetaConfig.find({ isActive: true }).lean()
+  );
+}
+
+async function invalidateConfigCache(ownerId, phoneNumberIds = []) {
+  const keys = [
+    `meta-config:owner:${ownerId}`,
+    ACTIVE_CONFIGS_CACHE_KEY,
+    ...phoneNumberIds.filter(Boolean).map((id) => `meta-config:phone:${id}`)
+  ];
+  await deleteKeys([...new Set(keys)]);
+}
+
 module.exports = {
+  findConfigByOwnerId,
   findActiveConfigByPhoneNumberId,
   findWebhookConfig,
+  invalidateConfigCache,
   publicConfig,
   saveConfig,
   toCredentials,

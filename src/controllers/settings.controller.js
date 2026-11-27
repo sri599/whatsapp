@@ -1,19 +1,34 @@
 const MetaConfig = require("../models/MetaConfig");
 const User = require("../models/User");
 const {
+  findConfigByOwnerId,
+  invalidateConfigCache,
   publicConfig,
   saveConfig
 } = require("../services/meta-config.service");
+const { teamOwnerId } = require("../services/access.service");
 
-function configOwnerId(req) {
-  return req.user.role === "admin" && req.body.userId
-    ? req.body.userId
-    : req.user._id;
+async function configOwnerId(req, requestedUserId) {
+  if (req.user.role === "staff") {
+    if (req.method !== "GET") return { error: "Staff cannot change shared WhatsApp settings" };
+    return { ownerId: teamOwnerId(req.user) };
+  }
+  if (req.user.role === "admin") {
+    if (requestedUserId) return { error: "Admins can manage their own shared WhatsApp settings only" };
+    return { ownerId: req.user._id };
+  }
+
+  const targetId = requestedUserId || req.user._id;
+  const target = await User.findById(targetId).select("role adminId");
+  if (!target) return { error: "User not found", status: 404 };
+  return {
+    ownerId: target.role === "staff" ? teamOwnerId(target) : target._id
+  };
 }
 
 async function getConfig(req, res, next) {
   try {
-    if (req.user.role === "admin" && !req.query.userId) {
+    if (req.user.role === "superadmin" && !req.query.userId) {
       const configs = await MetaConfig.find().sort({ updatedAt: -1 });
       return res.json({
         success: true,
@@ -24,10 +39,11 @@ async function getConfig(req, res, next) {
       });
     }
 
-    const ownerId = req.user.role === "admin" && req.query.userId
-      ? req.query.userId
-      : req.user._id;
-    const config = await MetaConfig.findOne({ ownerId });
+    const target = await configOwnerId(req, req.query.userId);
+    if (target.error) {
+      return res.status(target.status || 403).json({ success: false, message: target.error });
+    }
+    const config = await findConfigByOwnerId(target.ownerId);
     return res.json({ success: true, data: config ? publicConfig(config) : null });
   } catch (error) {
     return next(error);
@@ -36,15 +52,12 @@ async function getConfig(req, res, next) {
 
 async function putConfig(req, res, next) {
   try {
-    const ownerId = configOwnerId(req);
-    if (req.user.role === "admin" && req.body.userId) {
-      const userExists = await User.exists({ _id: ownerId });
-      if (!userExists) {
-        return res.status(404).json({ success: false, message: "User not found" });
-      }
+    const target = await configOwnerId(req, req.body.userId);
+    if (target.error) {
+      return res.status(target.status || 403).json({ success: false, message: target.error });
     }
 
-    const config = await saveConfig(ownerId, req.body);
+    const config = await saveConfig(target.ownerId, req.body);
     return res.json({ success: true, data: publicConfig(config) });
   } catch (error) {
     if (error.code === 11000) {
@@ -66,17 +79,19 @@ async function putConfig(req, res, next) {
 
 async function deactivateConfig(req, res, next) {
   try {
-    const ownerId = req.user.role === "admin" && req.body.userId
-      ? req.body.userId
-      : req.user._id;
+    const target = await configOwnerId(req, req.body.userId);
+    if (target.error) {
+      return res.status(target.status || 403).json({ success: false, message: target.error });
+    }
     const config = await MetaConfig.findOneAndUpdate(
-      { ownerId },
+      { ownerId: target.ownerId },
       { $set: { isActive: false } },
       { new: true }
     );
     if (!config) {
       return res.status(404).json({ success: false, message: "WhatsApp settings not found" });
     }
+    await invalidateConfigCache(config.ownerId, [config.phoneNumberId]);
     return res.json({ success: true, data: publicConfig(config) });
   } catch (error) {
     return next(error);

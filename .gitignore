@@ -1,6 +1,24 @@
+# Dependencies
 node_modules/
+
+# Environment files and secrets
 .env
 .env.*
-!.env.example
+
+# Documentation kept locally
+/docs/
+
+# Build and test output
+coverage/
+dist/
+build/
+
+# Logs
+*.log
 npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Operating system files
 .DS_Store
+Thumbs.db

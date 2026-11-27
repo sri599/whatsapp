@@ -1,25 +1,62 @@
+const mongoose = require("mongoose");
 const Contact = require("../models/Contact");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
+const { teamOwnerIds } = require("../services/access.service");
 
-function ownerFilter(req) {
-  return req.user.role === "admin" ? {} : { ownerId: req.user._id };
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 100;
+
+async function ownerFilter(req) {
+  const ownerIds = await teamOwnerIds(req.user);
+  return ownerIds ? { ownerId: { $in: ownerIds } } : {};
+}
+
+function canViewPhoneNumber(user) {
+  return user.role !== "staff" || user.canViewCustomerPhone;
 }
 
 async function listContacts(req, res, next) {
   try {
-    const filter = ownerFilter(req);
+    const filter = await ownerFilter(req);
     const search = String(req.query.search || "").trim();
+    if (search.length > 100) {
+      return res.status(400).json({ success: false, message: "search must not exceed 100 characters" });
+    }
     if (search) {
-      filter.$or = [
+      const terms = [
         { name: new RegExp(escapeRegex(search), "i") },
-        { profileName: new RegExp(escapeRegex(search), "i") },
-        { phoneNumber: new RegExp(escapeRegex(search), "i") }
+        { profileName: new RegExp(escapeRegex(search), "i") }
       ];
+      if (canViewPhoneNumber(req.user)) {
+        terms.push({ phoneNumber: new RegExp(escapeRegex(search), "i") });
+      }
+      filter.$or = terms;
     }
 
-    const contacts = await Contact.find(filter).sort({ updatedAt: -1 }).limit(200);
-    return res.json({ success: true, data: contacts });
+    const page = parsePage(req.query.limit, req.query.after);
+    if (page.error) {
+      return res.status(400).json({ success: false, message: page.error });
+    }
+    if (page.cursor) addCursorFilter(filter, page.cursor);
+
+    const results = await Contact.find(filter)
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(page.limit + 1)
+      .lean();
+    const hasMore = results.length > page.limit;
+    const contacts = results.slice(0, page.limit);
+    if (!canViewPhoneNumber(req.user)) {
+      for (const contact of contacts) {
+        contact.phoneNumber = null;
+        contact.whatsappUserId = null;
+      }
+    }
+    return res.json({
+      success: true,
+      data: contacts,
+      nextCursor: hasMore ? encodeCursor(contacts[contacts.length - 1]) : null
+    });
   } catch (error) {
     return next(error);
   }
@@ -27,15 +64,37 @@ async function listContacts(req, res, next) {
 
 async function listConversations(req, res, next) {
   try {
-    const filter = ownerFilter(req);
+    const filter = await ownerFilter(req);
     if (req.query.status && ["open", "closed"].includes(req.query.status)) {
       filter.status = req.query.status;
     }
-    const conversations = await Conversation.find(filter)
+
+    const page = parsePage(req.query.limit, req.query.after);
+    if (page.error) {
+      return res.status(400).json({ success: false, message: page.error });
+    }
+    if (page.cursor) addCursorFilter(filter, page.cursor);
+
+    const results = await Conversation.find(filter)
       .populate("contactId")
-      .sort({ lastMessageAt: -1, updatedAt: -1 })
-      .limit(200);
-    return res.json({ success: true, data: conversations });
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(page.limit + 1)
+      .lean();
+    const hasMore = results.length > page.limit;
+    const conversations = results.slice(0, page.limit);
+    if (!canViewPhoneNumber(req.user)) {
+      for (const conversation of conversations) {
+        if (conversation.contactId) {
+          conversation.contactId.phoneNumber = null;
+          conversation.contactId.whatsappUserId = null;
+        }
+      }
+    }
+    return res.json({
+      success: true,
+      data: conversations,
+      nextCursor: hasMore ? encodeCursor(conversations[conversations.length - 1]) : null
+    });
   } catch (error) {
     return next(error);
   }
@@ -45,20 +104,23 @@ async function getMessages(req, res, next) {
   try {
     const conversation = await Conversation.findOne({
       _id: req.params.conversationId,
-      ...ownerFilter(req)
+      ...(await ownerFilter(req))
     });
     if (!conversation) {
       return res.status(404).json({ success: false, message: "Conversation not found" });
     }
 
-    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 50, 1), 100);
+    const limit = parseMessageLimit(req.query.limit);
+    if (limit.error) {
+      return res.status(400).json({ success: false, message: limit.error });
+    }
     const before = req.query.before ? new Date(req.query.before) : null;
     if (before && Number.isNaN(before.getTime())) {
       return res.status(400).json({ success: false, message: "before must be a valid date" });
     }
     const filter = { conversationId: conversation._id };
     if (before) filter.createdAt = { $lt: before };
-    const messages = await Message.find(filter).sort({ createdAt: -1 }).limit(limit);
+    const messages = await Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit.value);
     return res.json({ success: true, data: messages.reverse() });
   } catch (error) {
     return next(error);
@@ -71,7 +133,7 @@ async function updateConversation(req, res, next) {
       return res.status(400).json({ success: false, message: "status must be open or closed" });
     }
     const conversation = await Conversation.findOneAndUpdate(
-      { _id: req.params.conversationId, ...ownerFilter(req) },
+      { _id: req.params.conversationId, ...(await ownerFilter(req)) },
       { $set: { status: req.body.status } },
       { new: true }
     );
@@ -81,6 +143,61 @@ async function updateConversation(req, res, next) {
     return res.json({ success: true, data: conversation });
   } catch (error) {
     return next(error);
+  }
+}
+
+function parsePage(rawLimit, rawCursor) {
+  const limit = rawLimit === undefined ? DEFAULT_PAGE_SIZE : Number(rawLimit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
+    return { error: `limit must be an integer between 1 and ${MAX_PAGE_SIZE}` };
+  }
+  const cursor = rawCursor ? decodeCursor(rawCursor) : null;
+  if (rawCursor && !cursor) return { error: "after must be a valid pagination cursor" };
+  return { limit, cursor };
+}
+
+function parseMessageLimit(rawLimit) {
+  if (rawLimit === undefined) return { value: 50 };
+  const value = Number(rawLimit);
+  if (!Number.isInteger(value) || value < 1 || value > 100) {
+    return { error: "limit must be an integer between 1 and 100" };
+  }
+  return { value };
+}
+
+function addCursorFilter(filter, cursor) {
+  filter.$and = [
+    ...(filter.$and || []),
+    {
+      $or: [
+        { updatedAt: { $lt: cursor.updatedAt } },
+        { updatedAt: cursor.updatedAt, _id: { $lt: cursor.id } }
+      ]
+    }
+  ];
+}
+
+function encodeCursor(document) {
+  return Buffer.from(JSON.stringify({
+    updatedAt: document.updatedAt,
+    id: String(document._id)
+  })).toString("base64url");
+}
+
+function decodeCursor(value) {
+  try {
+    const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    const updatedAt = new Date(parsed.updatedAt);
+    if (
+      Number.isNaN(updatedAt.getTime()) ||
+      typeof parsed.id !== "string" ||
+      !mongoose.Types.ObjectId.isValid(parsed.id)
+    ) {
+      return null;
+    }
+    return { updatedAt, id: new mongoose.Types.ObjectId(parsed.id) };
+  } catch {
+    return null;
   }
 }
 

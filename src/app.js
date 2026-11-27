@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const authRoutes = require("./routes/auth.routes");
 const inboxRoutes = require("./routes/inbox.routes");
 const settingsRoutes = require("./routes/settings.routes");
@@ -42,6 +43,16 @@ app.get("/health", (req, res) => {
     success: true,
     service: "whatsapp-integration",
     status: "healthy",
+    timestamp: new Date().toISOString()
+  });
+});
+
+app.get("/ready", (req, res) => {
+  const ready = mongoose.connection.readyState === 1;
+  return res.status(ready ? 200 : 503).json({
+    success: ready,
+    service: "whatsapp-integration",
+    status: ready ? "ready" : "not-ready",
     timestamp: new Date().toISOString()
   });
 });

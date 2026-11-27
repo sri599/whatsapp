@@ -12,10 +12,18 @@ const userSchema = new mongoose.Schema(
       match: /^\S+@\S+\.\S+$/
     },
     passwordHash: { type: String, required: true, select: false },
-    role: { type: String, enum: ["admin", "user"], default: "user" },
+    role: {
+      type: String,
+      enum: ["superadmin", "admin", "staff"],
+      default: "staff"
+    },
+    adminId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    canViewCustomerPhone: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true }
   },
   { timestamps: true }
 );
+
+userSchema.index({ adminId: 1, role: 1, createdAt: -1 });
 
 module.exports = mongoose.model("User", userSchema);

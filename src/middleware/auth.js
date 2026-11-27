@@ -24,6 +24,12 @@ async function requireAuth(req, res, next) {
     if (!user || !user.isActive) {
       return res.status(401).json({ success: false, message: "Session is invalid or expired" });
     }
+    if (user.role === "staff" && user.adminId) {
+      const teamAdmin = await User.findById(user.adminId).select("isActive");
+      if (!teamAdmin || !teamAdmin.isActive) {
+        return res.status(401).json({ success: false, message: "Session is invalid or expired" });
+      }
+    }
 
     req.user = user;
     req.sessionId = session._id;
@@ -34,10 +40,17 @@ async function requireAuth(req, res, next) {
 }
 
 function requireAdmin(req, res, next) {
-  if (req.user?.role !== "admin") {
+  if (!["superadmin", "admin"].includes(req.user?.role)) {
     return res.status(403).json({ success: false, message: "Admin role required" });
   }
   return next();
 }
 
-module.exports = { hashToken, requireAuth, requireAdmin };
+function requireSuperAdmin(req, res, next) {
+  if (req.user?.role !== "superadmin") {
+    return res.status(403).json({ success: false, message: "Superadmin role required" });
+  }
+  return next();
+}
+
+module.exports = { hashToken, requireAuth, requireAdmin, requireSuperAdmin };

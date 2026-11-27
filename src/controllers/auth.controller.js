@@ -4,6 +4,7 @@ const User = require("../models/User");
 const MetaConfig = require("../models/MetaConfig");
 const { hashToken } = require("../middleware/auth");
 const { hashPassword, verifyPassword } = require("../utils/password");
+const { invalidateConfigCache } = require("../services/meta-config.service");
 
 const SESSION_DAYS = 7;
 
@@ -54,13 +55,16 @@ function userSummary(user) {
     name: user.name,
     email: user.email,
     role: user.role,
+    adminId: user.adminId || null,
+    canViewCustomerPhone: user.canViewCustomerPhone,
     isActive: user.isActive
   };
 }
 
 async function createUser(req, res, next) {
   try {
-    const { name, email, password, role = "user" } = req.body;
+    const { name, email, password } = req.body;
+    const role = req.body.role || (req.user.role === "superadmin" ? "admin" : "staff");
     if (
       typeof name !== "string" ||
       !name.trim() ||
@@ -74,15 +78,33 @@ async function createUser(req, res, next) {
         message: "name, email, and a password of at least 10 characters are required"
       });
     }
-    if (!["admin", "user"].includes(role)) {
-      return res.status(400).json({ success: false, message: "role must be admin or user" });
+    if (!["admin", "staff"].includes(role)) {
+      return res.status(400).json({ success: false, message: "role must be admin or staff" });
+    }
+    if (req.user.role === "admin" && role !== "staff") {
+      return res.status(403).json({ success: false, message: "Admins can create staff only" });
+    }
+
+    let adminId = null;
+    if (role === "staff") {
+      adminId = req.user.role === "admin"
+        ? req.user._id
+        : req.body.adminId || req.user._id;
+      const owner = await User.findById(adminId).select("role isActive");
+      if (!owner || !owner.isActive || !["admin", "superadmin"].includes(owner.role)) {
+        return res.status(400).json({
+          success: false,
+          message: "adminId must identify an active admin or superadmin"
+        });
+      }
     }
 
     const user = await User.create({
       name: String(name).trim(),
       email: String(email).trim().toLowerCase(),
       passwordHash: await hashPassword(password),
-      role
+      role,
+      adminId
     });
     return res.status(201).json({ success: true, data: userSummary(user) });
   } catch (error) {
@@ -95,7 +117,10 @@ async function createUser(req, res, next) {
 
 async function listUsers(req, res, next) {
   try {
-    const users = await User.find().sort({ createdAt: -1 });
+    const filter = req.user.role === "superadmin"
+      ? {}
+      : { role: "staff", adminId: req.user._id };
+    const users = await User.find(filter).sort({ createdAt: -1 });
     return res.json({ success: true, data: users.map(userSummary) });
   } catch (error) {
     return next(error);
@@ -104,9 +129,9 @@ async function listUsers(req, res, next) {
 
 async function updateUser(req, res, next) {
   try {
-    const { role, isActive, name, password } = req.body;
-    if (role !== undefined && !["admin", "user"].includes(role)) {
-      return res.status(400).json({ success: false, message: "role must be admin or user" });
+    const { role, isActive, name, password, canViewCustomerPhone, adminId } = req.body;
+    if (role !== undefined && !["admin", "staff"].includes(role)) {
+      return res.status(400).json({ success: false, message: "role must be admin or staff" });
     }
     if (password !== undefined && (typeof password !== "string" || password.length < 10)) {
       return res.status(400).json({
@@ -120,28 +145,64 @@ async function updateUser(req, res, next) {
     if (name !== undefined && (typeof name !== "string" || !name.trim())) {
       return res.status(400).json({ success: false, message: "name must not be empty" });
     }
+    if (canViewCustomerPhone !== undefined && typeof canViewCustomerPhone !== "boolean") {
+      return res.status(400).json({
+        success: false,
+        message: "canViewCustomerPhone must be a boolean"
+      });
+    }
+    if (req.user.role !== "superadmin" && (role !== undefined || adminId !== undefined)) {
+      return res.status(403).json({ success: false, message: "Only superadmins can change roles" });
+    }
     const user = await User.findById(req.params.userId);
     if (!user) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
     if (
-      String(user._id) === String(req.user._id) &&
-      (isActive === false || role === "user")
+      req.user.role === "admin" &&
+      (user.role !== "staff" || String(user.adminId) !== String(req.user._id))
+    ) {
+      return res.status(403).json({ success: false, message: "You can manage your own staff only" });
+    }
+    if (
+      canViewCustomerPhone !== undefined &&
+      user.role !== "staff" &&
+      role !== "staff"
     ) {
       return res.status(400).json({
         success: false,
-        message: "You cannot deactivate or demote yourself"
+        message: "canViewCustomerPhone applies to staff accounts only"
       });
     }
     if (
+      req.user.role === "superadmin" &&
       user.role === "admin" &&
-      user.isActive &&
-      (role === "user" || isActive === false) &&
-      (await User.countDocuments({ role: "admin", isActive: true })) <= 1
+      role === "staff" &&
+      await User.exists({ role: "staff", adminId: user._id })
     ) {
       return res.status(409).json({
         success: false,
-        message: "At least one active administrator must remain"
+        message: "Reassign this admin's staff before changing the admin to staff"
+      });
+    }
+    if (
+      String(user._id) === String(req.user._id) &&
+      (isActive === false || (role !== undefined && role !== user.role))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot deactivate or change your own role"
+      });
+    }
+    if (
+      user.role === "superadmin" &&
+      user.isActive &&
+      (role !== undefined || isActive === false) &&
+      (await User.countDocuments({ role: "superadmin", isActive: true })) <= 1
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: "At least one active superadmin must remain"
       });
     }
 
@@ -150,19 +211,47 @@ async function updateUser(req, res, next) {
     if (isActive !== undefined) update.isActive = Boolean(isActive);
     if (name !== undefined) update.name = String(name).trim();
     if (password !== undefined) update.passwordHash = await hashPassword(password);
+    if (canViewCustomerPhone !== undefined) {
+      update.canViewCustomerPhone = canViewCustomerPhone;
+    } else if (role === "admin") {
+      update.canViewCustomerPhone = false;
+    } else if (role === "staff" && user.role !== "staff") {
+      update.canViewCustomerPhone = false;
+    }
+    if (adminId !== undefined) {
+      if (user.role !== "staff" && role !== "staff") {
+        return res.status(400).json({ success: false, message: "adminId applies to staff accounts only" });
+      }
+      const owner = await User.findById(adminId).select("role isActive");
+      if (!owner || !owner.isActive || !["admin", "superadmin"].includes(owner.role)) {
+        return res.status(400).json({
+          success: false,
+          message: "adminId must identify an active admin or superadmin"
+        });
+      }
+      update.adminId = owner._id;
+    } else if (role === "admin") {
+      update.adminId = null;
+    } else if (role === "staff" && user.role !== "staff") {
+      update.adminId = req.user._id;
+    }
     if (Object.keys(update).length === 0) {
       return res.status(400).json({ success: false, message: "At least one field is required" });
     }
 
+    const previousPhoneNumberId = await MetaConfig.findOne({ ownerId: user._id })
+      .select("phoneNumberId")
+      .lean();
     const updatedUser = await User.findByIdAndUpdate(req.params.userId, update, {
       new: true,
       runValidators: true
     });
-    if (isActive === false || password !== undefined) {
+    if (isActive === false || password !== undefined || role !== undefined) {
       await Session.deleteMany({ userId: updatedUser._id });
     }
     if (isActive === false) {
       await MetaConfig.updateOne({ ownerId: updatedUser._id }, { $set: { isActive: false } });
+      await invalidateConfigCache(updatedUser._id, [previousPhoneNumberId?.phoneNumberId]);
     }
     return res.json({ success: true, data: userSummary(updatedUser) });
   } catch (error) {

@@ -17,6 +17,17 @@ function validateEnvironment() {
   if (process.env.ADMIN_PASSWORD.length < 10) {
     throw new Error("ADMIN_PASSWORD must be at least 10 characters");
   }
+  const maxPoolSize = Number(process.env.MONGODB_MAX_POOL_SIZE || 100);
+  const minPoolSize = Number(process.env.MONGODB_MIN_POOL_SIZE || 5);
+  if (!Number.isSafeInteger(maxPoolSize) || maxPoolSize < 1) {
+    throw new Error("MONGODB_MAX_POOL_SIZE must be a positive integer");
+  }
+  if (!Number.isSafeInteger(minPoolSize) || minPoolSize < 0) {
+    throw new Error("MONGODB_MIN_POOL_SIZE must be a non-negative integer");
+  }
+  if (minPoolSize > maxPoolSize) {
+    throw new Error("MONGODB_MIN_POOL_SIZE cannot exceed MONGODB_MAX_POOL_SIZE");
+  }
 }
 
 module.exports = { validateEnvironment };

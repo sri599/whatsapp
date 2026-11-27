@@ -17,5 +17,6 @@ const contactSchema = new mongoose.Schema(
 );
 
 contactSchema.index({ ownerId: 1, whatsappUserId: 1 }, { unique: true });
+contactSchema.index({ ownerId: 1, updatedAt: -1, _id: -1 });
 
 module.exports = mongoose.model("Contact", contactSchema);

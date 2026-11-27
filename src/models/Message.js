@@ -26,4 +26,6 @@ const messageSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+messageSchema.index({ conversationId: 1, createdAt: -1, _id: -1 });
+
 module.exports = mongoose.model("Message", messageSchema);

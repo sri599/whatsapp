@@ -1,15 +1,18 @@
 const Contact = require("../models/Contact");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
-const MetaConfig = require("../models/MetaConfig");
+const mongoose = require("mongoose");
+const User = require("../models/User");
 const path = require("path");
 const { decrypt } = require("../utils/secrets");
 const {
+  findConfigByOwnerId,
   findActiveConfigByPhoneNumberId,
   findWebhookConfig,
   verifyWebhookSignature
 } = require("../services/meta-config.service");
 const { sendWhatsAppMessage, uploadMedia } = require("../services/whatsapp.service");
+const { teamOwnerId, teamOwnerIds } = require("../services/access.service");
 
 const mediaTypes = new Set(["image", "video", "audio", "document"]);
 
@@ -134,11 +137,24 @@ async function processMessageStatus(status) {
 
 async function sendMessage(req, res, next) {
   try {
+    if (req.body.userId && req.user.role !== "superadmin") {
+      return res.status(403).json({ success: false, message: "Only superadmins can select an account" });
+    }
     const config = await getSendConfig(req);
     if (!config) {
       return res.status(400).json({
         success: false,
         message: "Configure WhatsApp Cloud API settings before sending messages"
+      });
+    }
+    if (
+      req.user.role === "staff" &&
+      !req.user.canViewCustomerPhone &&
+      !req.body.conversationId
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Staff without phone-number access must send from a conversation"
       });
     }
 
@@ -157,7 +173,9 @@ async function sendMessage(req, res, next) {
       return res.status(502).json({
         success: false,
         message: "Meta did not return a WhatsApp message ID",
-        data: whatsappResponse
+        data: hideRecipientNumber(req.user)
+          ? hideWhatsAppContacts(whatsappResponse)
+          : whatsappResponse
       });
     }
 
@@ -169,15 +187,22 @@ async function sendMessage(req, res, next) {
     );
     return res.json({
       success: true,
-      data: { whatsapp: whatsappResponse, message: savedMessage }
+      data: {
+        whatsapp: hideRecipientNumber(req.user) ? hideWhatsAppContacts(whatsappResponse) : whatsappResponse,
+        message: savedMessage
+      }
     });
   } catch (error) {
-    return handleSendError(error, res, next);
+    return handleSendError(error, res, next, hideRecipientNumber(req.user));
   }
 }
 
 async function sendBulkMessages(req, res, next) {
   try {
+    if (req.body.userId && req.user.role !== "superadmin") {
+      return res.status(403).json({ success: false, message: "Only superadmins can select an account" });
+    }
+    const hideNumbers = hideRecipientNumber(req.user);
     const config = await getSendConfig(req);
     if (!config) {
       return res.status(400).json({
@@ -186,33 +211,67 @@ async function sendBulkMessages(req, res, next) {
       });
     }
     const content = parseContent(req);
-    const recipients = parseRecipients(req.body.recipients);
-    if (!recipients || recipients.length === 0 || recipients.length > 100) {
+    const recipients = hideNumbers
+      ? parseRecipients(req.body.conversationIds)
+      : parseRecipients(req.body.recipients);
+    if (!Array.isArray(recipients) || recipients.length === 0 || recipients.length > 100) {
       return res.status(400).json({
         success: false,
-        message: "recipients must contain between 1 and 100 WhatsApp phone numbers"
+        message: hideNumbers
+          ? "conversationIds must contain between 1 and 100 conversation IDs"
+          : "recipients must contain between 1 and 100 WhatsApp phone numbers"
       });
     }
-    for (const number of recipients) {
-      if (!isValidPhoneNumber(number)) {
+    if (hideNumbers && req.body.recipients !== undefined) {
+      return res.status(400).json({
+        success: false,
+        message: "Use conversationIds when customer phone visibility is disabled"
+      });
+    }
+    for (const recipient of recipients) {
+      if (
+        hideNumbers
+          ? typeof recipient !== "string" || !mongoose.Types.ObjectId.isValid(recipient)
+          : !isValidPhoneNumber(recipient)
+      ) {
         return res.status(400).json({
           success: false,
-          message: `Invalid WhatsApp phone number: ${number}`
+          message: hideNumbers
+            ? "conversationIds must contain valid conversation IDs"
+            : `Invalid WhatsApp phone number: ${recipient}`
         });
       }
     }
-    if (new Set(recipients).size !== recipients.length) {
+    const uniqueRecipients = new Set(
+      recipients.map((recipient) => hideNumbers ? recipient.toLowerCase() : recipient)
+    );
+    if (uniqueRecipients.size !== recipients.length) {
       return res.status(400).json({
         success: false,
-        message: "recipients must not contain duplicate phone numbers"
+        message: hideNumbers
+          ? "conversationIds must not contain duplicates"
+          : "recipients must not contain duplicate phone numbers"
       });
     }
 
     const mediaId = req.file ? await uploadMedia(config, req.file) : null;
     const results = [];
-    for (const phoneNumber of recipients) {
+    for (const recipientId of recipients) {
+      let phoneNumber;
+      let conversation;
+      const conversationId = hideNumbers ? recipientId : null;
       try {
-        const { conversation } = await findOrCreateConversation(config, phoneNumber);
+        if (hideNumbers) {
+          const resolved = await resolveRecipient({ conversationId }, config);
+          if (resolved.error) {
+            results.push({ conversationId, success: false, error: resolved.error });
+            continue;
+          }
+          ({ conversation, phoneNumber } = resolved);
+        } else {
+          phoneNumber = recipientId;
+          ({ conversation } = await findOrCreateConversation(config, phoneNumber));
+        }
         const response = await sendWhatsAppMessage(config, phoneNumber, { ...content, mediaId });
         const whatsappMessageId = response.messages?.[0]?.id;
         if (!whatsappMessageId) {
@@ -224,16 +283,23 @@ async function sendBulkMessages(req, res, next) {
           content,
           mediaId
         );
-        results.push({ to: phoneNumber, success: true, message });
+        results.push(hideNumbers
+          ? { conversationId, success: true, message }
+          : { to: phoneNumber, success: true, message });
       } catch (error) {
-        console.error("Bulk WhatsApp send failed:", {
+        console.error("Bulk WhatsApp send failed:", hideNumbers ? {
+          conversationId,
+          error: error.response?.data || error.message
+        } : {
           to: phoneNumber,
           error: error.response?.data || error.message
         });
         results.push({
-          to: phoneNumber,
+          ...(hideNumbers ? { conversationId } : { to: phoneNumber }),
           success: false,
-          error: error.response?.data || error.message
+          error: hideNumbers
+            ? "WhatsApp send failed"
+            : error.response?.data || error.message
         });
       }
     }
@@ -244,18 +310,28 @@ async function sendBulkMessages(req, res, next) {
       data: { sent, failed: results.length - sent, results }
     });
   } catch (error) {
-    return handleSendError(error, res, next);
+    return handleSendError(error, res, next, hideRecipientNumber(req.user));
   }
 }
 
 async function getSendConfig(req) {
-  const ownerId = req.user.role === "admin" && req.body.userId
-    ? req.body.userId
-    : req.user._id;
-  const configRecord = await MetaConfig.findOne({ ownerId, isActive: true });
-  if (!configRecord) return null;
+  let ownerId;
+  let allowedOwnerIds;
+  if (req.user.role === "superadmin" && req.body.userId) {
+    const target = await User.findById(req.body.userId).select("role adminId");
+    if (!target) return null;
+    ownerId = teamOwnerId(target);
+    allowedOwnerIds = await teamOwnerIds(target);
+  } else {
+    ownerId = teamOwnerId(req.user);
+    allowedOwnerIds = await teamOwnerIds(req.user);
+  }
+
+  const configRecord = await findConfigByOwnerId(ownerId);
+  if (!configRecord || !configRecord.isActive) return null;
   return {
     ownerId: configRecord.ownerId,
+    allowedOwnerIds,
     appId: configRecord.appId,
     businessAccountId: configRecord.businessAccountId,
     phoneNumberId: configRecord.phoneNumberId,
@@ -352,11 +428,10 @@ function parseRecipients(value) {
 }
 
 async function resolveRecipient(body, config) {
-  const ownerId = config.ownerId;
   if (body.conversationId) {
     const conversation = await Conversation.findOne({
       _id: body.conversationId,
-      ownerId
+      ...(config.allowedOwnerIds ? { ownerId: { $in: config.allowedOwnerIds } } : {})
     }).populate("contactId");
     if (!conversation) {
       return { status: 404, error: "Conversation not found" };
@@ -411,11 +486,20 @@ async function saveOutgoingMessage(conversation, whatsappMessageId, content, med
   return message;
 }
 
+function hideRecipientNumber(user) {
+  return user.role === "staff" && !user.canViewCustomerPhone;
+}
+
+function hideWhatsAppContacts(response) {
+  const { contacts, ...safeResponse } = response;
+  return safeResponse;
+}
+
 function isValidPhoneNumber(value) {
   return typeof value === "string" && /^\d{6,20}$/.test(value);
 }
 
-function handleSendError(error, res, next) {
+function handleSendError(error, res, next, hideDetails = false) {
   if (error instanceof InputError) {
     return res.status(400).json({ success: false, message: error.message });
   }
@@ -424,7 +508,7 @@ function handleSendError(error, res, next) {
     return res.status(502).json({
       success: false,
       message: "WhatsApp Cloud API rejected the message",
-      error: error.response.data
+      ...(hideDetails ? {} : { error: error.response.data })
     });
   }
   console.error("Send WhatsApp message error:", error);
