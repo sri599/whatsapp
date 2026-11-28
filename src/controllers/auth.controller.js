@@ -8,6 +8,8 @@ const { invalidateConfigCache } = require("../services/meta-config.service");
 const { notifyAccountChange } = require("../services/push-notification.service");
 
 const SESSION_DAYS = 7;
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 100;
 
 async function login(req, res, next) {
   try {
@@ -88,14 +90,18 @@ async function createUser(req, res, next) {
 
     let adminId = null;
     if (role === "staff") {
-      adminId = req.user.role === "admin"
-        ? req.user._id
-        : req.body.adminId || req.user._id;
-      const owner = await User.findById(adminId).select("role isActive");
-      if (!owner || !owner.isActive || !["admin", "superadmin"].includes(owner.role)) {
+      adminId = req.user.role === "admin" ? req.user._id : req.body.adminId;
+      if (!adminId) {
         return res.status(400).json({
           success: false,
-          message: "adminId must identify an active admin or superadmin"
+          message: "adminId is required when a superadmin creates staff"
+        });
+      }
+      const owner = await User.findById(adminId).select("role isActive");
+      if (!owner || !owner.isActive || owner.role !== "admin") {
+        return res.status(400).json({
+          success: false,
+          message: "adminId must identify an active admin"
         });
       }
     }
@@ -122,8 +128,47 @@ async function listUsers(req, res, next) {
     const filter = req.user.role === "superadmin"
       ? {}
       : { role: "staff", adminId: req.user._id };
-    const users = await User.find(filter).sort({ createdAt: -1 });
-    return res.json({ success: true, data: users.map(userSummary) });
+    if (req.query.role !== undefined) {
+      if (!["admin", "staff"].includes(req.query.role)) {
+        return res.status(400).json({ success: false, message: "role must be admin or staff" });
+      }
+      filter.role = req.query.role;
+    }
+    if (req.query.adminId !== undefined) {
+      if (req.user.role !== "superadmin") {
+        return res.status(403).json({ success: false, message: "Only superadmins can filter by adminId" });
+      }
+      if (!isObjectId(req.query.adminId)) {
+        return res.status(400).json({ success: false, message: "adminId must be a valid user ID" });
+      }
+      const admin = await User.findOne({ _id: req.query.adminId, role: "admin" }).select("_id");
+      if (!admin) {
+        return res.status(404).json({ success: false, message: "Admin not found" });
+      }
+      filter.adminId = admin._id;
+    }
+
+    const page = parseUserPage(req.query.limit, req.query.after);
+    if (page.error) {
+      return res.status(400).json({ success: false, message: page.error });
+    }
+    if (page.cursor) {
+      filter.$or = [
+        { createdAt: { $lt: page.cursor.createdAt } },
+        { createdAt: page.cursor.createdAt, _id: { $lt: page.cursor.id } }
+      ];
+    }
+    const users = await User.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(page.limit + 1)
+      .lean();
+    const hasMore = users.length > page.limit;
+    const data = users.slice(0, page.limit);
+    return res.json({
+      success: true,
+      data: data.map(userSummary),
+      nextCursor: hasMore ? encodeUserCursor(data[data.length - 1]) : null
+    });
   } catch (error) {
     return next(error);
   }
@@ -225,17 +270,20 @@ async function updateUser(req, res, next) {
         return res.status(400).json({ success: false, message: "adminId applies to staff accounts only" });
       }
       const owner = await User.findById(adminId).select("role isActive");
-      if (!owner || !owner.isActive || !["admin", "superadmin"].includes(owner.role)) {
+      if (!owner || !owner.isActive || owner.role !== "admin") {
         return res.status(400).json({
           success: false,
-          message: "adminId must identify an active admin or superadmin"
+          message: "adminId must identify an active admin"
         });
       }
       update.adminId = owner._id;
     } else if (role === "admin") {
       update.adminId = null;
     } else if (role === "staff" && user.role !== "staff") {
-      update.adminId = req.user._id;
+      return res.status(400).json({
+        success: false,
+        message: "adminId is required when assigning a user to staff"
+      });
     }
     if (Object.keys(update).length === 0) {
       return res.status(400).json({ success: false, message: "At least one field is required" });
@@ -260,6 +308,44 @@ async function updateUser(req, res, next) {
     return res.json({ success: true, data: userSummary(updatedUser) });
   } catch (error) {
     return next(error);
+  }
+}
+
+function isObjectId(value) {
+  return typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
+}
+
+function parseUserPage(rawLimit, rawCursor) {
+  const limit = rawLimit === undefined ? DEFAULT_PAGE_SIZE : Number(rawLimit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
+    return { error: `limit must be an integer between 1 and ${MAX_PAGE_SIZE}` };
+  }
+  const cursor = rawCursor ? decodeUserCursor(rawCursor) : null;
+  if (rawCursor && !cursor) return { error: "after must be a valid pagination cursor" };
+  return { limit, cursor };
+}
+
+function encodeUserCursor(user) {
+  return Buffer.from(JSON.stringify({
+    createdAt: user.createdAt,
+    id: String(user._id)
+  })).toString("base64url");
+}
+
+function decodeUserCursor(value) {
+  try {
+    const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    const createdAt = new Date(parsed.createdAt);
+    if (
+      Number.isNaN(createdAt.getTime()) ||
+      typeof parsed.id !== "string" ||
+      !isObjectId(parsed.id)
+    ) {
+      return null;
+    }
+    return { createdAt, id: parsed.id };
+  } catch {
+    return null;
   }
 }
 

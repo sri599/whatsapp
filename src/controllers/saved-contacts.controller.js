@@ -31,7 +31,9 @@ async function listSavedContacts(req, res, next) {
       .limit(page.limit + 1)
       .lean();
     const hasMore = results.length > page.limit;
-    const contacts = results.slice(0, page.limit);
+    const contacts = results.slice(0, page.limit).map((contact) =>
+      presentSavedContact(req.user, contact)
+    );
     return res.json({
       success: true,
       data: contacts,
@@ -77,7 +79,10 @@ async function createSavedContact(req, res, next) {
     }
 
     const contact = await SavedContact.create({ userId, name, phoneNumber });
-    return res.status(201).json({ success: true, data: contact });
+    return res.status(201).json({
+      success: true,
+      data: presentSavedContact(req.user, contact)
+    });
   } catch (error) {
     if (error.code === 11000) {
       return res.status(409).json({ success: false, message: "This user already has a contact with that phone number" });
@@ -119,7 +124,10 @@ async function updateSavedContact(req, res, next) {
     }
 
     await contact.save();
-    return res.json({ success: true, data: contact });
+    return res.json({
+      success: true,
+      data: presentSavedContact(req.user, contact)
+    });
   } catch (error) {
     if (error.code === 11000) {
       return res.status(409).json({ success: false, message: "This user already has a contact with that phone number" });
@@ -177,6 +185,14 @@ function isObjectId(value) {
 
 function canManageContact(user, contact) {
   return user.role === "superadmin" || String(contact.userId) === String(user._id);
+}
+
+function presentSavedContact(user, contact) {
+  const result = typeof contact.toObject === "function" ? contact.toObject() : { ...contact };
+  if (user.role === "staff" && !user.canViewCustomerPhone) {
+    result.phoneNumber = null;
+  }
+  return result;
 }
 
 function parsePage(rawLimit, rawCursor) {

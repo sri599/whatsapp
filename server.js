@@ -37,12 +37,19 @@ async function initializeAdmin() {
 
   await User.updateMany(
     { role: "user" },
-    { $set: { role: "staff", adminId: admin._id, canViewCustomerPhone: false } }
+    { $set: { role: "staff", canViewCustomerPhone: false } }
   );
+  const adminIds = await User.find({ role: "admin" }).distinct("_id");
   await User.updateMany(
-    { role: "staff", adminId: null },
-    { $set: { adminId: admin._id, canViewCustomerPhone: false } }
+    { role: "staff", adminId: { $nin: adminIds } },
+    { $set: { adminId: null } }
   );
+  const unmappedStaffCount = await User.countDocuments({ role: "staff", adminId: null });
+  if (unmappedStaffCount > 0) {
+    console.warn(
+      `${unmappedStaffCount} staff account(s) need an adminId assignment before team access is available`
+    );
+  }
   await migrateLegacyInbox(admin._id);
 
   const legacyCredentials = {
@@ -114,7 +121,8 @@ async function migrateLegacyInbox(adminId) {
     Conversation.collection.createIndex({ ownerId: 1, updatedAt: -1, _id: -1 }),
     Conversation.collection.createIndex({ ownerId: 1, status: 1, updatedAt: -1, _id: -1 }),
     Message.collection.createIndex({ conversationId: 1, createdAt: -1, _id: -1 }),
-    User.collection.createIndex({ adminId: 1, role: 1, createdAt: -1 })
+    User.collection.createIndex({ adminId: 1, role: 1, createdAt: -1, _id: -1 }),
+    User.collection.createIndex({ createdAt: -1, _id: -1 })
   ]);
 }
 

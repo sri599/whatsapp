@@ -64,6 +64,7 @@ test("saved contacts validate and normalize an international phone number", asyn
     name: "Alex",
     phoneNumber: "14155552671"
   });
+  assert.equal(res.body.data.phoneNumber, null);
 });
 
 test("saved contact creation rejects invalid numbers and unauthorized user targeting", async (t) => {
@@ -193,6 +194,30 @@ test("superadmin can list all saved contacts with cursor pagination", async (t) 
   })).toString("base64url"));
 });
 
+test("staff without phone access cannot see saved-contact numbers", async (t) => {
+  const originalFind = SavedContact.find;
+  SavedContact.find = () => queryStub([{
+    _id: "665000000000000000000001",
+    userId: "665000000000000000000002",
+    name: "Alex",
+    phoneNumber: "14155552671"
+  }]);
+  t.after(() => {
+    SavedContact.find = originalFind;
+  });
+
+  const res = responseStub();
+  await listSavedContacts({
+    user: { _id: "665000000000000000000002", role: "staff", canViewCustomerPhone: false },
+    query: {}
+  }, res, (error) => {
+    throw error;
+  });
+
+  assert.equal(res.body.data[0].name, "Alex");
+  assert.equal(res.body.data[0].phoneNumber, null);
+});
+
 test("staff cannot edit another user's saved contact", async (t) => {
   const originalFindById = SavedContact.findById;
   SavedContact.findById = async () => ({
@@ -268,4 +293,39 @@ test("conversation uses a saved team contact name when the number matches", asyn
     name: "Alex"
   });
   assert.equal(res.body.data[0].contactId.phoneNumber, null);
+});
+
+test("superadmin saved contact names apply across admin conversations", async (t) => {
+  const originalConversationFind = Conversation.find;
+  const originalSavedContactFind = SavedContact.find;
+  Conversation.find = () => queryStub([{
+    _id: "665000000000000000000003",
+    ownerId: "665000000000000000000010",
+    updatedAt: new Date("2026-01-15T10:20:30.000Z"),
+    contactId: {
+      phoneNumber: "14155552671",
+      whatsappUserId: "14155552671",
+      name: "WhatsApp profile"
+    }
+  }]);
+  SavedContact.find = () => queryStub([{
+    _id: "665000000000000000000004",
+    userId: "665000000000000000000001",
+    phoneNumber: "14155552671",
+    name: "Global alias"
+  }]);
+  t.after(() => {
+    Conversation.find = originalConversationFind;
+    SavedContact.find = originalSavedContactFind;
+  });
+
+  const res = responseStub();
+  await listConversations({
+    user: { _id: "665000000000000000000001", role: "superadmin" },
+    query: {}
+  }, res, (error) => {
+    throw error;
+  });
+
+  assert.equal(res.body.data[0].contactId.name, "Global alias");
 });

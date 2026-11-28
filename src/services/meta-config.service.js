@@ -40,8 +40,9 @@ function publicConfig(config) {
 
 async function saveConfig(ownerId, input) {
   const existing = await MetaConfig.findOne({ ownerId });
-  const values = { ...(input || {}) };
-  if (input.isActive !== undefined && typeof input.isActive !== "boolean") {
+  const source = input || {};
+  const values = { ...source };
+  if (source.isActive !== undefined && typeof source.isActive !== "boolean") {
     throw new Error("isActive must be a boolean");
   }
 
@@ -68,7 +69,7 @@ async function saveConfig(ownerId, input) {
       appSecret: encrypt(values.appSecret),
       verifyToken: encrypt(values.verifyToken)
     },
-    isActive: input.isActive === undefined ? true : Boolean(input.isActive)
+    isActive: source.isActive === undefined ? true : Boolean(source.isActive)
   };
 
   const config = await MetaConfig.findOneAndUpdate(

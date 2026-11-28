@@ -117,14 +117,33 @@ async function getMessages(req, res, next) {
     if (limit.error) {
       return res.status(400).json({ success: false, message: limit.error });
     }
-    const before = req.query.before ? new Date(req.query.before) : null;
-    if (before && Number.isNaN(before.getTime())) {
-      return res.status(400).json({ success: false, message: "before must be a valid date" });
+    const before = req.query.before ? parseMessageCursor(req.query.before) : null;
+    if (req.query.before && !before) {
+      return res.status(400).json({
+        success: false,
+        message: "before must be a valid date or message pagination cursor"
+      });
     }
     const filter = { conversationId: conversation._id };
-    if (before) filter.createdAt = { $lt: before };
-    const messages = await Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit.value);
-    return res.json({ success: true, data: messages.reverse() });
+    if (before instanceof Date) {
+      filter.createdAt = { $lt: before };
+    } else if (before) {
+      filter.$or = [
+        { createdAt: { $lt: before.createdAt } },
+        { createdAt: before.createdAt, _id: { $lt: before.id } }
+      ];
+    }
+    const results = await Message.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit.value + 1)
+      .lean();
+    const hasMore = results.length > limit.value;
+    const page = results.slice(0, limit.value);
+    return res.json({
+      success: true,
+      data: page.reverse(),
+      nextCursor: hasMore ? encodeMessageCursor(page[0]) : null
+    });
   } catch (error) {
     return next(error);
   }
@@ -229,6 +248,32 @@ function parseMessageLimit(rawLimit) {
     return { error: "limit must be an integer between 1 and 100" };
   }
   return { value };
+}
+
+function parseMessageCursor(value) {
+  const date = new Date(value);
+  if (!Number.isNaN(date.getTime())) return date;
+  try {
+    const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    const createdAt = new Date(parsed.createdAt);
+    if (
+      Number.isNaN(createdAt.getTime()) ||
+      typeof parsed.id !== "string" ||
+      !mongoose.Types.ObjectId.isValid(parsed.id)
+    ) {
+      return null;
+    }
+    return { createdAt, id: new mongoose.Types.ObjectId(parsed.id) };
+  } catch {
+    return null;
+  }
+}
+
+function encodeMessageCursor(message) {
+  return Buffer.from(JSON.stringify({
+    createdAt: message.createdAt,
+    id: String(message._id)
+  })).toString("base64url");
 }
 
 function addCursorFilter(filter, cursor) {

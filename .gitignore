@@ -5,8 +5,13 @@ node_modules/
 .env
 .env.*
 
-# Documentation kept locally
-/docs/
+# Other documentation stays local; publish the maintained API/client guides.
+/docs/*
+!/docs/API.md
+!/docs/FEATURES.md
+!/docs/FLUTTER_INTEGRATION.md
+!/docs/FLUTTER_SUPERADMIN_APP.md
+!/docs/FLUTTER_ADMIN_STAFF_APP.md
 
 # Build and test output
 coverage/
