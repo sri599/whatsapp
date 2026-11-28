@@ -5,6 +5,7 @@ const MetaConfig = require("../models/MetaConfig");
 const { hashToken } = require("../middleware/auth");
 const { hashPassword, verifyPassword } = require("../utils/password");
 const { invalidateConfigCache } = require("../services/meta-config.service");
+const { notifyAccountChange } = require("../services/push-notification.service");
 
 const SESSION_DAYS = 7;
 
@@ -106,6 +107,7 @@ async function createUser(req, res, next) {
       role,
       adminId
     });
+    void notifyAccountChange(user, "created", req.user._id);
     return res.status(201).json({ success: true, data: userSummary(user) });
   } catch (error) {
     if (error.code === 11000) {
@@ -239,6 +241,7 @@ async function updateUser(req, res, next) {
       return res.status(400).json({ success: false, message: "At least one field is required" });
     }
 
+    const previousAdminId = user.role === "staff" ? user.adminId : null;
     const previousPhoneNumberId = await MetaConfig.findOne({ ownerId: user._id })
       .select("phoneNumberId")
       .lean();
@@ -253,6 +256,7 @@ async function updateUser(req, res, next) {
       await MetaConfig.updateOne({ ownerId: updatedUser._id }, { $set: { isActive: false } });
       await invalidateConfigCache(updatedUser._id, [previousPhoneNumberId?.phoneNumberId]);
     }
+    void notifyAccountChange(updatedUser, "updated", req.user._id, previousAdminId);
     return res.json({ success: true, data: userSummary(updatedUser) });
   } catch (error) {
     return next(error);

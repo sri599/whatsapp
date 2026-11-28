@@ -20,7 +20,8 @@ Deployable to Render.
 | POST   | /webhook/whatsapp   | Incoming messages/status updates |
 | POST   | /api/auth/login     | Sign in and receive a session    |
 | GET    | /api/contacts       | List contacts                    |
-| GET/POST/PATCH/DELETE | /api/saved-contacts | Manage saved contacts |
+| GET, POST, PATCH, DELETE | /api/saved-contacts | Manage saved contacts |
+| GET, POST, PATCH, DELETE | /api/notifications/devices | Manage push devices |
 | GET    | /api/conversations  | List conversations               |
 | POST   | /api/whatsapp/send  | Send a text or media message     |
 | POST   | /api/whatsapp/send/bulk | Send to multiple recipients |
@@ -49,6 +50,8 @@ Numbers must be entered in international format and are stored as digits only.
   `ADMIN_PASSWORD` in Render's Environment tab. Set `REDIS_URL` to enable
   shared caching; `MONGODB_MAX_POOL_SIZE` and `MONGODB_MIN_POOL_SIZE` are
   optional pool settings.
+- Set `FIREBASE_SERVICE_ACCOUNT_JSON` as a server-side secret to enable push
+  notifications. Never commit or add the service-account JSON to Flutter.
 - Webhook callback URL: `https://YOUR-APP.onrender.com/webhook/whatsapp`
 - Configure the webhook verify token in WhatsApp settings; subscribe to the `messages` field.
 

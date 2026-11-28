@@ -13,6 +13,7 @@ const {
 } = require("../services/meta-config.service");
 const { sendWhatsAppMessage, uploadMedia } = require("../services/whatsapp.service");
 const { teamOwnerId, teamOwnerIds } = require("../services/access.service");
+const { notifyTeamEvent, notifyUser } = require("../services/push-notification.service");
 
 const mediaTypes = new Set(["image", "video", "audio", "document"]);
 
@@ -126,13 +127,40 @@ async function processIncomingMessage(message, value, config) {
   }
 
   await Conversation.findByIdAndUpdate(conversation._id, { lastMessageAt: new Date() });
+  void notifyTeamEvent(
+    config.ownerId,
+    "incoming_message",
+    "New WhatsApp message",
+    "You received a new WhatsApp message.",
+    { conversationId: String(conversation._id), messageId: message.id }
+  );
 }
 
 async function processMessageStatus(status) {
   if (!["sent", "delivered", "read", "failed"].includes(status.status)) return;
   const update = { status: status.status };
   if (status.errors) update.error = status.errors;
-  await Message.findOneAndUpdate({ whatsappMessageId: status.id }, update);
+  const messageFilter = { whatsappMessageId: status.id };
+  if (status.status === "failed") messageFilter.status = { $ne: "failed" };
+  const message = await Message.findOneAndUpdate(
+    messageFilter,
+    update,
+    { new: true }
+  );
+  if (status.status === "failed" && message) {
+    const conversation = await Conversation.findById(message.conversationId)
+      .select("ownerId")
+      .lean();
+    if (conversation) {
+      void notifyTeamEvent(
+        conversation.ownerId,
+        "outbound_delivery_failed",
+        "WhatsApp message failed",
+        "An outgoing WhatsApp message could not be delivered.",
+        { conversationId: String(conversation._id), messageId: String(message._id) }
+      );
+    }
+  }
 }
 
 async function sendMessage(req, res, next) {
@@ -170,6 +198,12 @@ async function sendMessage(req, res, next) {
     });
     const whatsappMessageId = whatsappResponse.messages?.[0]?.id;
     if (!whatsappMessageId) {
+      void notifyUser(req.user._id, {
+        type: "outbound_send_result",
+        title: "WhatsApp send failed",
+        body: "Your WhatsApp message could not be submitted.",
+        data: { sent: "0", failed: "1" }
+      });
       return res.status(502).json({
         success: false,
         message: "Meta did not return a WhatsApp message ID",
@@ -185,6 +219,17 @@ async function sendMessage(req, res, next) {
       content,
       mediaId
     );
+    void notifyUser(req.user._id, {
+      type: "outbound_send_result",
+      title: "WhatsApp send complete",
+      body: "Your WhatsApp message was submitted.",
+      data: {
+        conversationId: String(recipient.conversation._id),
+        messageId: String(savedMessage._id),
+        sent: "1",
+        failed: "0"
+      }
+    });
     return res.json({
       success: true,
       data: {
@@ -193,6 +238,14 @@ async function sendMessage(req, res, next) {
       }
     });
   } catch (error) {
+    if (error.response) {
+      void notifyUser(req.user._id, {
+        type: "outbound_send_result",
+        title: "WhatsApp send failed",
+        body: "Your WhatsApp message could not be sent.",
+        data: { sent: "0", failed: "1" }
+      });
+    }
     return handleSendError(error, res, next, hideRecipientNumber(req.user));
   }
 }
@@ -305,11 +358,25 @@ async function sendBulkMessages(req, res, next) {
     }
 
     const sent = results.filter((result) => result.success).length;
+    void notifyUser(req.user._id, {
+      type: "outbound_send_result",
+      title: "Bulk WhatsApp send complete",
+      body: `${sent} messages sent; ${results.length - sent} failed.`,
+      data: { sent, failed: results.length - sent }
+    });
     return res.status(sent === results.length ? 200 : sent ? 207 : 502).json({
       success: sent === results.length,
       data: { sent, failed: results.length - sent, results }
     });
   } catch (error) {
+    if (error.response) {
+      void notifyUser(req.user._id, {
+        type: "outbound_send_result",
+        title: "WhatsApp send failed",
+        body: "Your WhatsApp message could not be sent.",
+        data: { sent: "0", failed: "1" }
+      });
+    }
     return handleSendError(error, res, next, hideRecipientNumber(req.user));
   }
 }
@@ -517,4 +584,11 @@ function handleSendError(error, res, next, hideDetails = false) {
 
 class InputError extends Error {}
 
-module.exports = { receiveWebhook, sendBulkMessages, sendMessage, verifyWebhook };
+module.exports = {
+  processIncomingMessage,
+  processMessageStatus,
+  receiveWebhook,
+  sendBulkMessages,
+  sendMessage,
+  verifyWebhook
+};

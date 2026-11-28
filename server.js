@@ -9,10 +9,12 @@ const MetaConfig = require("./src/models/MetaConfig");
 const Contact = require("./src/models/Contact");
 const Conversation = require("./src/models/Conversation");
 const SavedContact = require("./src/models/SavedContact");
+const PushDevice = require("./src/models/PushDevice");
 const Message = require("./src/models/Message");
 const { encrypt } = require("./src/utils/secrets");
 const { hashPassword } = require("./src/utils/password");
 const { closeCache, initializeCache } = require("./src/services/cache.service");
+const { initializePushNotifications } = require("./src/services/push-notification.service");
 
 async function initializeAdmin() {
   const email = process.env.ADMIN_EMAIL.trim().toLowerCase();
@@ -82,6 +84,9 @@ async function migrateLegacyInbox(adminId) {
   if (!(await collectionExists(SavedContact))) {
     await SavedContact.createCollection();
   }
+  if (!(await collectionExists(PushDevice))) {
+    await PushDevice.createCollection();
+  }
   const indexes = await Contact.collection.indexes();
   const legacyUniqueIndex = indexes.find(
     (index) => index.unique && index.key?.whatsappUserId === 1 && !index.key.ownerId
@@ -104,6 +109,8 @@ async function migrateLegacyInbox(adminId) {
     SavedContact.collection.createIndex({ userId: 1, updatedAt: -1, _id: -1 }),
     SavedContact.collection.createIndex({ phoneNumber: 1 }),
     SavedContact.collection.createIndex({ updatedAt: -1, _id: -1 }),
+    PushDevice.collection.createIndex({ token: 1 }, { unique: true }),
+    PushDevice.collection.createIndex({ userId: 1, updatedAt: -1 }),
     Conversation.collection.createIndex({ ownerId: 1, updatedAt: -1, _id: -1 }),
     Conversation.collection.createIndex({ ownerId: 1, status: 1, updatedAt: -1, _id: -1 }),
     Message.collection.createIndex({ conversationId: 1, createdAt: -1, _id: -1 }),
@@ -120,6 +127,7 @@ async function collectionExists(model) {
 async function startServer() {
   try {
     validateEnvironment();
+    initializePushNotifications();
     await connectDatabase();
     await initializeAdmin();
     await initializeCache();

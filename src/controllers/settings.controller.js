@@ -7,6 +7,7 @@ const {
   saveConfig
 } = require("../services/meta-config.service");
 const { teamOwnerId } = require("../services/access.service");
+const { notifyTeamEvent } = require("../services/push-notification.service");
 
 async function configOwnerId(req, requestedUserId) {
   if (req.user.role === "staff") {
@@ -58,6 +59,14 @@ async function putConfig(req, res, next) {
     }
 
     const config = await saveConfig(target.ownerId, req.body);
+    void notifyTeamEvent(
+      target.ownerId,
+      "whatsapp_settings_changed",
+      "WhatsApp settings changed",
+      "The team's WhatsApp settings were updated.",
+      { ownerId: String(target.ownerId) },
+      [req.user._id]
+    );
     return res.json({ success: true, data: publicConfig(config) });
   } catch (error) {
     if (error.code === 11000) {
@@ -92,6 +101,14 @@ async function deactivateConfig(req, res, next) {
       return res.status(404).json({ success: false, message: "WhatsApp settings not found" });
     }
     await invalidateConfigCache(config.ownerId, [config.phoneNumberId]);
+    void notifyTeamEvent(
+      config.ownerId,
+      "whatsapp_settings_changed",
+      "WhatsApp settings changed",
+      "The team's WhatsApp settings were deactivated.",
+      { ownerId: String(config.ownerId), active: "false" },
+      [req.user._id]
+    );
     return res.json({ success: true, data: publicConfig(config) });
   } catch (error) {
     return next(error);

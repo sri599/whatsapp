@@ -4,6 +4,7 @@ const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const SavedContact = require("../models/SavedContact");
 const { teamOwnerIds } = require("../services/access.service");
+const { notifyTeamEvent } = require("../services/push-notification.service");
 
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 100;
@@ -134,13 +135,31 @@ async function updateConversation(req, res, next) {
     if (!["open", "closed"].includes(req.body.status)) {
       return res.status(400).json({ success: false, message: "status must be open or closed" });
     }
+    const filter = {
+      _id: req.params.conversationId,
+      ...(await ownerFilter(req))
+    };
+    const existing = await Conversation.findOne(filter).select("status");
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "Conversation not found" });
+    }
     const conversation = await Conversation.findOneAndUpdate(
-      { _id: req.params.conversationId, ...(await ownerFilter(req)) },
+      filter,
       { $set: { status: req.body.status } },
       { new: true }
     );
     if (!conversation) {
       return res.status(404).json({ success: false, message: "Conversation not found" });
+    }
+    if (existing.status !== conversation.status) {
+      void notifyTeamEvent(
+        conversation.ownerId,
+        "conversation_status_changed",
+        "Conversation status changed",
+        `A conversation was marked ${conversation.status}.`,
+        { conversationId: String(conversation._id), status: conversation.status },
+        [req.user._id]
+      );
     }
     return res.json({ success: true, data: conversation });
   } catch (error) {
