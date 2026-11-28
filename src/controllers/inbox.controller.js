@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const Contact = require("../models/Contact");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
+const SavedContact = require("../models/SavedContact");
 const { teamOwnerIds } = require("../services/access.service");
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -82,6 +83,7 @@ async function listConversations(req, res, next) {
       .lean();
     const hasMore = results.length > page.limit;
     const conversations = results.slice(0, page.limit);
+    await applySavedContactNames(req.user, conversations);
     if (!canViewPhoneNumber(req.user)) {
       for (const conversation of conversations) {
         if (conversation.contactId) {
@@ -144,6 +146,51 @@ async function updateConversation(req, res, next) {
   } catch (error) {
     return next(error);
   }
+}
+
+async function applySavedContactNames(user, conversations) {
+  const phoneNumbers = new Set();
+  for (const conversation of conversations) {
+    const contact = conversation.contactId;
+    if (!contact) continue;
+    const phoneNumber = normalizePhoneIdentifier(contact.whatsappUserId || contact.phoneNumber);
+    if (phoneNumber) phoneNumbers.add(phoneNumber);
+  }
+  if (phoneNumbers.size === 0) return;
+
+  const filter = { phoneNumber: { $in: [...phoneNumbers] } };
+  if (user.role !== "superadmin") {
+    filter.userId = { $in: await teamOwnerIds(user) };
+  }
+  const savedContacts = await SavedContact.find(filter)
+    .sort({ updatedAt: -1, _id: -1 })
+    .lean();
+  const contactsByPhone = new Map();
+  for (const contact of savedContacts) {
+    const phoneNumber = normalizePhoneIdentifier(contact.phoneNumber);
+    if (!phoneNumber) continue;
+    if (!contactsByPhone.has(phoneNumber)) contactsByPhone.set(phoneNumber, []);
+    contactsByPhone.get(phoneNumber).push(contact);
+  }
+
+  for (const conversation of conversations) {
+    const contact = conversation.contactId;
+    if (!contact) continue;
+    const phoneNumber = normalizePhoneIdentifier(contact.whatsappUserId || contact.phoneNumber);
+    const matches = phoneNumber ? contactsByPhone.get(phoneNumber) : null;
+    if (!matches?.length) continue;
+    const savedContact = matches.find((entry) => String(entry.userId) === String(user._id)) ||
+      matches.find((entry) => String(entry.userId) === String(conversation.ownerId)) ||
+      matches[0];
+    contact.name = savedContact.name;
+    conversation.savedContact = { _id: savedContact._id, name: savedContact.name };
+  }
+}
+
+function normalizePhoneIdentifier(value) {
+  if (typeof value !== "string") return null;
+  const digits = value.replace(/\D/g, "");
+  return /^[1-9]\d{6,14}$/.test(digits) ? digits : null;
 }
 
 function parsePage(rawLimit, rawCursor) {

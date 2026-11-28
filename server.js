@@ -8,6 +8,7 @@ const User = require("./src/models/User");
 const MetaConfig = require("./src/models/MetaConfig");
 const Contact = require("./src/models/Contact");
 const Conversation = require("./src/models/Conversation");
+const SavedContact = require("./src/models/SavedContact");
 const Message = require("./src/models/Message");
 const { encrypt } = require("./src/utils/secrets");
 const { hashPassword } = require("./src/utils/password");
@@ -78,6 +79,9 @@ async function migrateLegacyInbox(adminId) {
   if (!(await collectionExists(Conversation))) {
     await Conversation.createCollection();
   }
+  if (!(await collectionExists(SavedContact))) {
+    await SavedContact.createCollection();
+  }
   const indexes = await Contact.collection.indexes();
   const legacyUniqueIndex = indexes.find(
     (index) => index.unique && index.key?.whatsappUserId === 1 && !index.key.ownerId
@@ -96,6 +100,10 @@ async function migrateLegacyInbox(adminId) {
   await Contact.collection.createIndex({ ownerId: 1, whatsappUserId: 1 }, { unique: true });
   await Promise.all([
     Contact.collection.createIndex({ ownerId: 1, updatedAt: -1, _id: -1 }),
+    SavedContact.collection.createIndex({ userId: 1, phoneNumber: 1 }, { unique: true }),
+    SavedContact.collection.createIndex({ userId: 1, updatedAt: -1, _id: -1 }),
+    SavedContact.collection.createIndex({ phoneNumber: 1 }),
+    SavedContact.collection.createIndex({ updatedAt: -1, _id: -1 }),
     Conversation.collection.createIndex({ ownerId: 1, updatedAt: -1, _id: -1 }),
     Conversation.collection.createIndex({ ownerId: 1, status: 1, updatedAt: -1, _id: -1 }),
     Message.collection.createIndex({ conversationId: 1, createdAt: -1, _id: -1 }),

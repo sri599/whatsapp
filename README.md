@@ -20,6 +20,7 @@ Deployable to Render.
 | POST   | /webhook/whatsapp   | Incoming messages/status updates |
 | POST   | /api/auth/login     | Sign in and receive a session    |
 | GET    | /api/contacts       | List contacts                    |
+| GET/POST/PATCH/DELETE | /api/saved-contacts | Manage saved contacts |
 | GET    | /api/conversations  | List conversations               |
 | POST   | /api/whatsapp/send  | Send a text or media message     |
 | POST   | /api/whatsapp/send/bulk | Send to multiple recipients |
@@ -34,6 +35,11 @@ Send requests require `Authorization: Bearer <token>` after signing in.
 Configure a WhatsApp Cloud API account through `PUT /api/settings/whatsapp`.
 The API includes role-based account management, inbox, media, and bulk
 messaging endpoints.
+
+Admins and staff can manage their own saved contacts through
+`/api/saved-contacts`; superadmins can view and manage contacts for any user.
+Saved names are used for matching chat numbers in the conversation response.
+Numbers must be entered in international format and are stored as digits only.
 
 ## Deploy to Render
 

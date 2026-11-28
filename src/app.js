@@ -2,6 +2,7 @@ const express = require("express");
 const mongoose = require("mongoose");
 const authRoutes = require("./routes/auth.routes");
 const inboxRoutes = require("./routes/inbox.routes");
+const savedContactsRoutes = require("./routes/saved-contacts.routes");
 const settingsRoutes = require("./routes/settings.routes");
 const whatsappRoutes = require("./routes/whatsapp.routes");
 
@@ -60,6 +61,7 @@ app.get("/ready", (req, res) => {
 app.use(whatsappRoutes);
 app.use(authRoutes);
 app.use(inboxRoutes);
+app.use(savedContactsRoutes);
 app.use(settingsRoutes);
 
 app.use((req, res) => {

@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Contact = require("../src/models/Contact");
 const Conversation = require("../src/models/Conversation");
+const SavedContact = require("../src/models/SavedContact");
 const User = require("../src/models/User");
 const { listContacts, listConversations } = require("../src/controllers/inbox.controller");
 
@@ -83,6 +84,8 @@ test("staff without phone access cannot see or search contact phone identifiers"
 test("staff without phone access cannot see numbers in populated conversations", async (t) => {
   stubTeamLookup(t);
   const originalFind = Conversation.find;
+  const originalSavedContactFind = SavedContact.find;
+  SavedContact.find = () => queryStub([]);
   Conversation.find = () => queryStub([{
     _id: "665000000000000000000002",
     updatedAt: new Date("2026-01-15T10:20:30.000Z"),
@@ -94,6 +97,7 @@ test("staff without phone access cannot see numbers in populated conversations",
   }]);
   t.after(() => {
     Conversation.find = originalFind;
+    SavedContact.find = originalSavedContactFind;
   });
 
   const res = responseStub();
