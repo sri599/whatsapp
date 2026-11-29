@@ -218,8 +218,9 @@ message types should render a safe fallback.
 
 Call `PATCH /api/conversations/:conversationId` with
 `{ "status": "open" }` or `{ "status": "closed" }`. On success update local
-state and refresh the conversation list. Closing does not block future
-messages; a new open conversation can be created.
+state and refresh the conversation list. A later incoming or successfully sent
+message reopens the same conversation for that customer and WhatsApp business
+line.
 
 ### Save names across teams
 

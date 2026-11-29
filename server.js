@@ -15,6 +15,7 @@ const { encrypt } = require("./src/utils/secrets");
 const { hashPassword } = require("./src/utils/password");
 const { closeCache, initializeCache } = require("./src/services/cache.service");
 const { initializePushNotifications } = require("./src/services/push-notification.service");
+const { consolidateDuplicateConversations } = require("./src/services/conversation.service");
 
 async function initializeAdmin() {
   const email = process.env.ADMIN_EMAIL.trim().toLowerCase();
@@ -94,6 +95,9 @@ async function migrateLegacyInbox(adminId) {
   if (!(await collectionExists(PushDevice))) {
     await PushDevice.createCollection();
   }
+  if (!(await collectionExists(Message))) {
+    await Message.createCollection();
+  }
   const indexes = await Contact.collection.indexes();
   const legacyUniqueIndex = indexes.find(
     (index) => index.unique && index.key?.whatsappUserId === 1 && !index.key.ownerId
@@ -109,6 +113,10 @@ async function migrateLegacyInbox(adminId) {
     { ownerId: { $exists: false } },
     { $set: { ownerId: adminId } }
   );
+  const mergedConversations = await consolidateDuplicateConversations();
+  if (mergedConversations > 0) {
+    console.log(`Merged ${mergedConversations} duplicate inbox conversation(s)`);
+  }
   await Contact.collection.createIndex({ ownerId: 1, whatsappUserId: 1 }, { unique: true });
   await Promise.all([
     Contact.collection.createIndex({ ownerId: 1, updatedAt: -1, _id: -1 }),
@@ -120,6 +128,10 @@ async function migrateLegacyInbox(adminId) {
     PushDevice.collection.createIndex({ userId: 1, updatedAt: -1 }),
     Conversation.collection.createIndex({ ownerId: 1, updatedAt: -1, _id: -1 }),
     Conversation.collection.createIndex({ ownerId: 1, status: 1, updatedAt: -1, _id: -1 }),
+    Conversation.collection.createIndex(
+      { ownerId: 1, contactId: 1, whatsappPhoneNumberId: 1 },
+      { unique: true, name: "owner_contact_whatsapp_line_unique" }
+    ),
     Message.collection.createIndex({ conversationId: 1, createdAt: -1, _id: -1 }),
     User.collection.createIndex({ adminId: 1, role: 1, createdAt: -1, _id: -1 }),
     User.collection.createIndex({ createdAt: -1, _id: -1 })

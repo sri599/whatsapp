@@ -19,21 +19,18 @@ const { updateConversation } = require("../src/controllers/inbox.controller");
 test("notifies the team once after storing a new incoming message", async (t) => {
   const originals = {
     contactFindOneAndUpdate: Contact.findOneAndUpdate,
-    conversationFindOne: Conversation.findOne,
-    conversationCreate: Conversation.create,
+    conversationFindOneAndUpdate: Conversation.findOneAndUpdate,
     conversationFindByIdAndUpdate: Conversation.findByIdAndUpdate,
     messageCreate: Message.create
   };
   notifications.length = 0;
   Contact.findOneAndUpdate = async () => ({ _id: "665000000000000000000001" });
-  Conversation.findOne = async () => null;
-  Conversation.create = async () => ({ _id: "665000000000000000000002" });
+  Conversation.findOneAndUpdate = async () => ({ _id: "665000000000000000000002" });
   Message.create = async () => ({ _id: "665000000000000000000003" });
   Conversation.findByIdAndUpdate = async () => ({});
   t.after(() => {
     Contact.findOneAndUpdate = originals.contactFindOneAndUpdate;
-    Conversation.findOne = originals.conversationFindOne;
-    Conversation.create = originals.conversationCreate;
+    Conversation.findOneAndUpdate = originals.conversationFindOneAndUpdate;
     Conversation.findByIdAndUpdate = originals.conversationFindByIdAndUpdate;
     Message.create = originals.messageCreate;
   });
@@ -61,12 +58,12 @@ test("notifies the team once after storing a new incoming message", async (t) =>
 
 test("does not notify again when Meta retries a duplicate incoming message", async (t) => {
   const originalContactFindOneAndUpdate = Contact.findOneAndUpdate;
-  const originalConversationFindOne = Conversation.findOne;
+  const originalConversationFindOneAndUpdate = Conversation.findOneAndUpdate;
   const originalMessageCreate = Message.create;
   const originalConversationUpdate = Conversation.findByIdAndUpdate;
   notifications.length = 0;
   Contact.findOneAndUpdate = async () => ({ _id: "665000000000000000000001" });
-  Conversation.findOne = async () => ({ _id: "665000000000000000000002" });
+  Conversation.findOneAndUpdate = async () => ({ _id: "665000000000000000000002" });
   Message.create = async () => {
     const error = new Error("Duplicate message");
     error.code = 11000;
@@ -77,7 +74,7 @@ test("does not notify again when Meta retries a duplicate incoming message", asy
   };
   t.after(() => {
     Contact.findOneAndUpdate = originalContactFindOneAndUpdate;
-    Conversation.findOne = originalConversationFindOne;
+    Conversation.findOneAndUpdate = originalConversationFindOneAndUpdate;
     Message.create = originalMessageCreate;
     Conversation.findByIdAndUpdate = originalConversationUpdate;
   });
@@ -87,7 +84,10 @@ test("does not notify again when Meta retries a duplicate incoming message", asy
     id: "wamid.duplicate",
     type: "text",
     text: { body: "duplicate" }
-  }, { contacts: [] }, { ownerId: "665000000000000000000010" });
+  }, { contacts: [] }, {
+    ownerId: "665000000000000000000010",
+    phoneNumberId: "phone-number-id"
+  });
 
   assert.equal(notifications.length, 0);
 });

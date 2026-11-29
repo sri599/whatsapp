@@ -186,8 +186,8 @@ Open/close a conversation with:
 ```
 
 Use `PATCH /api/conversations/:conversationId`; status must be `open` or
-`closed`. Closing does not block a later outgoing message; it may create a
-new open conversation.
+`closed`. A later incoming or successfully sent message reopens the same
+conversation for that customer and WhatsApp business line.
 
 ## 5. Phone privacy and sending
 

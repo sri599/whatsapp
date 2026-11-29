@@ -538,9 +538,9 @@ returns messages in chronological order. Invalid limit or cursor returns
 #### `PATCH /api/conversations/:conversationId`
 
 Requires JSON `{ "status": "open" }` or `{ "status": "closed" }`. Returns the
-updated conversation in `data`. Sending a message only selects or creates an
-open conversation; closing one does not block future messages (a new open
-conversation may be created for that contact).
+updated conversation in `data`. A conversation is shared by its owner, contact,
+and WhatsApp business phone number. A new incoming or successfully sent message
+reuses that conversation and reopens it if it was closed.
 
 ### CSV exports
 

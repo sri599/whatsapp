@@ -14,6 +14,9 @@ const {
 const { sendWhatsAppMessage, uploadMedia } = require("../services/whatsapp.service");
 const { teamOwnerId, teamOwnerIds } = require("../services/access.service");
 const { notifyTeamEvent, notifyUser } = require("../services/push-notification.service");
+const {
+  findOrCreateConversation: findOrCreateConversationThread
+} = require("../services/conversation.service");
 
 const mediaTypes = new Set(["image", "video", "audio", "document"]);
 
@@ -85,19 +88,11 @@ async function processIncomingMessage(message, value, config) {
     { $set: { phoneNumber: message.from, profileName } },
     { new: true, upsert: true, setDefaultsOnInsert: true }
   );
-  let conversation = await Conversation.findOne({
-    ownerId: config.ownerId,
-    contactId: contact._id,
-    status: "open"
-  });
-  if (!conversation) {
-    conversation = await Conversation.create({
-      ownerId: config.ownerId,
-      contactId: contact._id,
-      whatsappPhoneNumberId: config.phoneNumberId,
-      status: "open"
-    });
-  }
+  const conversation = await findOrCreateConversationThread(
+    config.ownerId,
+    contact._id,
+    config.phoneNumberId
+  );
 
   let messageText = null;
   let mediaId = null;
@@ -126,7 +121,10 @@ async function processIncomingMessage(message, value, config) {
     throw error;
   }
 
-  await Conversation.findByIdAndUpdate(conversation._id, { lastMessageAt: new Date() });
+  await Conversation.findByIdAndUpdate(conversation._id, {
+    lastMessageAt: new Date(),
+    status: "open"
+  });
   void notifyTeamEvent(
     config.ownerId,
     "incoming_message",
@@ -507,7 +505,12 @@ async function resolveRecipient(body, config) {
     if (!isValidPhoneNumber(phoneNumber)) {
       return { status: 400, error: "Conversation has no valid WhatsApp phone number" };
     }
-    return { conversation, phoneNumber };
+    const canonicalConversation = await findOrCreateConversationThread(
+      conversation.ownerId,
+      conversation.contactId._id,
+      config.phoneNumberId
+    );
+    return { conversation: canonicalConversation, phoneNumber };
   }
   if (!isValidPhoneNumber(body.to)) {
     return { status: 400, error: "to must be a WhatsApp phone number in international format" };
@@ -522,19 +525,11 @@ async function findOrCreateConversation(config, phoneNumber) {
     { $set: { phoneNumber } },
     { new: true, upsert: true, setDefaultsOnInsert: true }
   );
-  let conversation = await Conversation.findOne({
+  const conversation = await findOrCreateConversationThread(
     ownerId,
-    contactId: contact._id,
-    status: "open"
-  });
-  if (!conversation) {
-    conversation = await Conversation.create({
-      ownerId,
-      contactId: contact._id,
-      whatsappPhoneNumberId: config.phoneNumberId || "",
-      status: "open"
-    });
-  }
+    contact._id,
+    config.phoneNumberId
+  );
   return { conversation, phoneNumber };
 }
 
@@ -549,7 +544,10 @@ async function saveOutgoingMessage(conversation, whatsappMessageId, content, med
     mediaUrl: content.mediaUrl || null,
     status: "sent"
   });
-  await Conversation.findByIdAndUpdate(conversation._id, { lastMessageAt: new Date() });
+  await Conversation.findByIdAndUpdate(conversation._id, {
+    lastMessageAt: new Date(),
+    status: "open"
+  });
   return message;
 }
 
